@@ -1,9 +1,9 @@
 {
   "name": "soundcloud",
   "displayName": "SoundCloud",
-  "version": "1.0.17",
+  "version": "1.0.18",
   "icon": "icon.png",
-  "description": "SoundCloud metadata and download provider. Search tracks, albums, playlists, artists. Downloads via direct SoundCloud streams.",
+  "description": "SoundCloud metadata and download provider. Search tracks, albums, playlists, artists, browse discover shelves, and download AAC streams.",
   "homepage": "https://github.com/zarzet/SpotiFLAC-Mobile",
   "type": [
     "metadata_provider",
@@ -30,12 +30,13 @@
   "qualityOptions": [
     {
       "id": "aac_160",
+      "kind": "lossy",
       "label": "AAC up to 160kbps",
       "description": "Current SoundCloud quality, saved as M4A without re-encoding; falls back to the available full stream"
     }
   ],
   "capabilities": {
-    "homeFeed": false,
+    "homeFeed": true,
     "browseCategories": false,
     "downloadFallbackTier": "low_res",
     "networkTimeoutSeconds": 15,
@@ -49,9 +50,8 @@
       "id": "soundcloud",
       "label": "SoundCloud",
       "url": "https://soundcloud.com/",
-      "method": "GET",
-      "serviceKey": "soundcloud",
-      "timeoutMs": 4000,
+      "method": "HEAD",
+      "timeoutMs": 5000,
       "cacheTtlSeconds": 60,
       "required": true
     }

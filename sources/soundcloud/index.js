@@ -1,6 +1,6 @@
 // ============================================
 // SoundCloud Extension for Mornye
-// Version: 1.0.15
+// Version: 1.0.18
 //
 // Uses SoundCloud's api-v2 metadata, AAC HLS and legacy progressive streams.
 //
@@ -348,22 +348,25 @@ function formatPlaylistOrAlbum(playlist) {
                 (playlist.set_type === "ep") || (playlist.set_type === "compilation") ||
                 (playlist.set_type === "single");
 
-  var coverURL = originalArtwork(playlist.artwork_url);
+  // Curated and system playlists often omit -original assets on the CDN, so prefer -t500x500.
+  var coverURL = hiResArtwork(playlist.artwork_url || playlist.calculated_artwork_url);
   if (!coverURL && user.avatar_url) {
     coverURL = hiResArtwork(user.avatar_url);
   }
 
   var albumType = playlist.set_type || (isAlbum ? "album" : "playlist");
+  var trackCount = playlist.track_count || (playlist.tracks ? playlist.tracks.length : 0);
 
   return {
     id: String(playlist.id),
-    name: playlist.title || "",
+    name: playlist.title || playlist.short_title || "",
     artists: user.username || "",
     artist_id: user.id ? String(user.id) : "",
+    description: playlist.description || playlist.short_description || "",
     images: coverURL,
     cover_url: coverURL,
     release_date: formatDate(playlist.display_date || playlist.published_at || playlist.created_at),
-    total_tracks: playlist.track_count || 0,
+    total_tracks: trackCount,
     album_type: albumType,
     record_label: playlist.label_name || "",
     genre: playlist.genre || "",
@@ -411,31 +414,32 @@ function fetchTrackData(trackId) {
   return trackCacheSet(trackId, scGet("tracks/" + trackId));
 }
 
-function fetchPlaylistOrAlbum(playlistId) {
+function fetchPlaylistOrAlbum(playlistId, prefetchedData) {
   log.info("[SC] Fetching playlist/album:", playlistId);
-  var data = scGet("playlists/" + playlistId + "?representation=full");
+  var idStr = String(playlistId || "");
+  var data = prefetchedData || scGet(
+    idStr.indexOf("soundcloud:system-playlists:") === 0
+      ? "system-playlists/" + encodeURIComponent(idStr)
+      : "playlists/" + idStr + "?representation=full"
+  );
 
   var info = formatPlaylistOrAlbum(data);
   if (!info) throw new Error("Failed to format playlist/album");
 
-  var tracks = [];
   var trackItems = data.tracks || [];
+  var orderedTracks = new Array(trackItems.length);
 
   // SoundCloud may return abbreviated tracks — collect full IDs for batch fetch
   var needFullFetch = [];
   for (var i = 0; i < trackItems.length; i++) {
     var t = trackItems[i];
-    if (t.title) {
+    if (t && t.title) {
       // Full track object
       trackCacheSet(t.id, t);
-      var ft = formatTrack(t);
-      if (ft) {
-        ft.track_number = i + 1;
-        tracks.push(ft);
-      }
-    } else if (t.id) {
+      orderedTracks[i] = formatTrack(t);
+    } else if (t && t.id) {
       // Abbreviated — just has id
-      needFullFetch.push(t.id);
+      needFullFetch.push({ index: i, id: t.id });
     }
   }
 
@@ -444,8 +448,10 @@ function fetchPlaylistOrAlbum(playlistId) {
     var batchSize = 50;
     for (var b = 0; b < needFullFetch.length; b += batchSize) {
       var batch = needFullFetch.slice(b, b + batchSize);
+      var batchIds = [];
+      for (var bi = 0; bi < batch.length; bi++) batchIds.push(batch[bi].id);
       try {
-        var batchData = scGet("tracks?ids=" + batch.join(","));
+        var batchData = scGet("tracks?ids=" + batchIds.join(","));
         if (batchData && batchData.length) {
           // Build ID->track map for ordering
           var trackMap = {};
@@ -453,20 +459,24 @@ function fetchPlaylistOrAlbum(playlistId) {
             trackMap[batchData[j].id] = batchData[j];
           }
           for (var k = 0; k < batch.length; k++) {
-            var fullTrack = trackMap[batch[k]];
+            var fullTrack = trackMap[batch[k].id];
             if (fullTrack) {
               trackCacheSet(fullTrack.id, fullTrack);
-              var formatted = formatTrack(fullTrack);
-              if (formatted) {
-                formatted.track_number = tracks.length + 1;
-                tracks.push(formatted);
-              }
+              orderedTracks[batch[k].index] = formatTrack(fullTrack);
             }
           }
         }
       } catch (e) {
         log.debug("[SC] Batch track fetch failed:", e.message);
       }
+    }
+  }
+
+  var tracks = [];
+  for (var o = 0; o < orderedTracks.length; o++) {
+    if (orderedTracks[o]) {
+      orderedTracks[o].track_number = tracks.length + 1;
+      tracks.push(orderedTracks[o]);
     }
   }
 
@@ -752,10 +762,11 @@ function handleURL(url) {
       return { success: true, type: "track", track: track };
     }
 
-    if (kind === "playlist") {
-      var playlistData = fetchPlaylistOrAlbum(resolved.id);
-      var isAlbum = resolved.is_album || (resolved.set_type === "album") ||
-                    (resolved.set_type === "ep") || (resolved.set_type === "single");
+    if (kind === "playlist" || kind === "system-playlist") {
+      var playlistData = fetchPlaylistOrAlbum(resolved.id, kind === "system-playlist" ? resolved : null);
+      var isAlbum = kind === "playlist" && (resolved.is_album || (resolved.set_type === "album") ||
+                    (resolved.set_type === "ep") || (resolved.set_type === "compilation") ||
+                    (resolved.set_type === "single"));
 
       if (isAlbum) {
         return {
@@ -779,6 +790,8 @@ function handleURL(url) {
       return {
         success: true,
         type: "playlist",
+        id: String(resolved.id),
+        description: playlistData.info.description || "",
         tracks: playlistData.tracks,
         name: playlistData.info.name,
         cover_url: playlistData.info.cover_url
@@ -1359,7 +1372,7 @@ function getPlaylist(playlistId) {
     return {
       id: playlistId,
       name: result.info.name,
-      description: "",
+      description: result.info.description || "",
       owner: result.info.artists,
       cover: result.info.cover_url,
       cover_url: result.info.cover_url,
@@ -1496,9 +1509,119 @@ function getRelatedTracks(seeds, options) {
 // REGISTER EXTENSION
 // ============================================
 
+// ============================================
+// HOME FEED
+// ============================================
+
+function getTimeBasedGreeting() {
+  var hour = new Date().getHours();
+  if (hour < 12) return "Good morning";
+  if (hour < 18) return "Good afternoon";
+  return "Good evening";
+}
+
+function formatHomeFeedItem(item) {
+  if (!item || !item.id) return null;
+
+  var kind = item.kind || "";
+  if (kind === "playlist" || kind === "system-playlist") {
+    var pl = formatPlaylistOrAlbum(item);
+    if (!pl || !pl.name) return null;
+    return {
+      id: pl.id,
+      uri: pl.external_urls || item.uri || ("soundcloud:" + pl.item_type + ":" + pl.id),
+      type: pl.item_type,
+      name: pl.name,
+      artists: pl.artists,
+      description: pl.description || "",
+      cover_url: pl.cover_url,
+      provider_id: "soundcloud"
+    };
+  }
+
+  if (kind === "track") {
+    trackCacheSet(item.id, item);
+    var tr = formatTrack(item);
+    if (!tr || !tr.name) return null;
+    return {
+      id: tr.id,
+      uri: tr.external_urls || item.uri || ("soundcloud:track:" + tr.id),
+      type: "track",
+      name: tr.name,
+      artists: tr.artists,
+      description: "",
+      cover_url: tr.cover_url,
+      album_id: "",
+      album_name: tr.album_name || "",
+      duration_ms: tr.duration_ms || 0,
+      provider_id: "soundcloud"
+    };
+  }
+
+  if (kind === "user") {
+    var usr = formatUser(item);
+    if (!usr || !usr.name) return null;
+    return {
+      id: usr.id,
+      uri: usr.external_urls || item.uri || ("soundcloud:user:" + usr.id),
+      type: "artist",
+      name: usr.name,
+      artists: "",
+      description: "",
+      cover_url: usr.image_url,
+      provider_id: "soundcloud"
+    };
+  }
+
+  return null;
+}
+
+function getHomeFeed() {
+  log.info("[SC] Fetching home feed...");
+  try {
+    ensureClientId();
+    var data = scGet("mixed-selections?variant=everyone");
+    var rawSections = (data && data.collection) || [];
+    var sections = [];
+
+    for (var i = 0; i < rawSections.length; i++) {
+      var sec = rawSections[i];
+      if (!sec || !sec.title) continue;
+      var rawItems = (sec.items && sec.items.collection) || [];
+      var items = [];
+      for (var j = 0; j < rawItems.length; j++) {
+        var formatted = formatHomeFeedItem(rawItems[j]);
+        if (formatted) items.push(formatted);
+      }
+      if (items.length > 0) {
+        sections.push({
+          uri: String(sec.urn || sec.id || ("section-" + sections.length)),
+          title: sec.title,
+          items: items
+        });
+      }
+    }
+
+    log.info("[SC] Fetched", sections.length, "sections from home feed");
+    return {
+      success: true,
+      greeting: getTimeBasedGreeting(),
+      sections: sections
+    };
+  } catch (e) {
+    log.error("[SC] getHomeFeed failed:", e.message);
+    return {
+      success: false,
+      error: e.message || "Failed to fetch SoundCloud home feed",
+      sections: []
+    };
+  }
+}
+
 registerExtension({
   initialize: initialize,
   cleanup: cleanup,
+  getHomeFeed: getHomeFeed,
   customSearch: customSearch,
   handleUrl: handleURL,
   getTrack: getTrack,

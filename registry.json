@@ -68,10 +68,10 @@
       "id": "soundcloud",
       "name": "soundcloud",
       "display_name": "SoundCloud",
-      "version": "1.0.17",
+      "version": "1.0.18",
       "description": "SoundCloud metadata and download provider. Search tracks, albums, playlists, artists. Downloads via direct SoundCloud streams.",
       "download_url": "https://raw.githubusercontent.com/Hix-001/Mornye-Extension/main/extensions/soundcloud.sflx",
-      "sha256": "21ec2655959c163bc297c95073967e96a00a99d31b52e7a0792ba3c058db3db1",
+      "sha256": "692f1e5e4bd7ed1f9bfa63e8d44093a65b9fcf880031221c87cf2c0f22ad3aa0",
       "category": "download",
       "tags": [
         "soundcloud",
