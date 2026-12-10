@@ -1,6 +1,6 @@
 // ============================================
 // Apple Music Extension for Mornye
-// Version: 1.4.16
+// Version: 1.5.7
 //
 // Uses Apple Music's public catalog API (amp-api)
 // to fetch metadata including ISRC. No login required.
@@ -2895,6 +2895,439 @@ function getHomeFeed() {
 }
 
 // ============================================
+// DOWNLOAD PROVIDER
+// ============================================
+
+function downloadTrackID(value) {
+  var raw = String(value && value.id !== undefined ? value.id : value || "").trim();
+  var prefixed = raw.match(/^apple-music:(\d+)$/i);
+  if (prefixed) return prefixed[1];
+  if (/^\d+$/.test(raw)) return raw;
+  var parsed = parseAppleMusicURL(raw);
+  if (parsed && parsed.type === "track" && /^\d+$/.test(String(parsed.id || ""))) {
+    return String(parsed.id);
+  }
+  throw new Error("Invalid Apple Music track ID");
+}
+
+function signedFailure(response) {
+  response = response || {};
+  var data = {};
+  try { data = JSON.parse(response.body || "{}"); } catch (e) {}
+  var verify = response.needsVerification || data.code === "VERIFICATION_REQUIRED";
+  var message = verify ? "Verification required" :
+    data.error || response.error || "Apple Music request failed";
+  var error = new Error(message);
+  error.needsVerification = !!verify;
+  error.code = String(data.code || response.code || "");
+  error.status = Number(response.statusCode || response.status || 0);
+  error.retryable = !!(data.retryable || response.retryable);
+  error.retryAfterSeconds = Math.max(0, Number(
+    data.retry_after_seconds || response.retryAfterSeconds || 0
+  ));
+  throw error;
+}
+
+function signedJSON(method, path, body, headers) {
+  if (typeof session === "undefined" || !session || typeof session.signedFetch !== "function") {
+    throw new Error("Mornye 5.3.0 or newer is required");
+  }
+  var response = session.signedFetch(method, path, body || null, headers || {});
+  if (!response || response.error || response.needsVerification || response.statusCode !== 200) {
+    signedFailure(response);
+  }
+  try { return JSON.parse(response.body || "{}"); }
+  catch (e) { throw new Error("Apple Music returned an invalid response"); }
+}
+
+function appleDownloadQuality(value) {
+  var quality = String(value || "AAC_256").trim().toUpperCase();
+  // `codec` is what the server is asked for; `fileCodec` is the app's name for it.
+  if (["ALAC_LOSSLESS", "ALAC", "LOSSLESS", "HI_RES", "HI_RES_LOSSLESS"].indexOf(quality) >= 0) {
+    return { id: "ALAC_LOSSLESS", codec: "alac", fileCodec: "alac", lossless: true };
+  }
+  if (["DOLBY_ATMOS", "ATMOS", "DOLBY"].indexOf(quality) >= 0) {
+    return { id: "DOLBY_ATMOS", codec: "atmos", fileCodec: "eac3", lossless: false };
+  }
+  if (["DOLBY_DIGITAL", "AC3", "AC-3"].indexOf(quality) >= 0) {
+    return { id: "DOLBY_DIGITAL", codec: "ac3", fileCodec: "ac3", lossless: false };
+  }
+  if (["AAC_256", "AAC", "HIGH", "LOSSY"].indexOf(quality) >= 0) {
+    return { id: "AAC_256", codec: "aac", fileCodec: "aac", lossless: false };
+  }
+  throw new Error("Unsupported Apple Music quality");
+}
+
+var APPLE_JOB_POLL_MS = 750;
+var APPLE_JOB_POLL_MAX_MS = 15000;
+// Time a signed status request may take out of the app's resolution budget.
+var APPLE_REQUEST_RESERVE_MS = 3000;
+var APPLE_JOB_ID = /^[A-Za-z0-9_-]{16,80}$/;
+var APPLE_PENDING_JOBS_KEY = "am_pending_jobs_v1";
+var APPLE_PENDING_JOB_TTL_MS = 60 * 60 * 1000;
+var APPLE_PENDING_JOB_LIMIT = 32;
+
+function appleResolutionRemainingMs() {
+  if (typeof utils === "undefined" || !utils || typeof utils.getResolutionRemainingMs !== "function") {
+    return Infinity;
+  }
+  var remaining = Number(utils.getResolutionRemainingMs());
+  return isFinite(remaining) ? remaining : Infinity;
+}
+
+function appleStillPreparing() {
+  var error = new Error("Apple Music is still preparing this song (timeout). Try again in a minute.");
+  error.code = "APPLE_STILL_PREPARING";
+  error.retryable = true;
+  return error;
+}
+
+function appleJobKey(trackID, quality) {
+  return String(trackID) + ":" + quality.codec;
+}
+
+// Unfinished jobs by track and codec, so the next attempt can pick one up.
+function pendingAppleJobs() {
+  var jobs = {};
+  try {
+    var parsed = JSON.parse(storage.get(APPLE_PENDING_JOBS_KEY) || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) jobs = parsed;
+  } catch (e) {}
+  var now = Date.now();
+  Object.keys(jobs).forEach(function(key) {
+    var job = jobs[key];
+    if (!job || !APPLE_JOB_ID.test(String(job.id || "")) ||
+        now - Number(job.at || 0) > APPLE_PENDING_JOB_TTL_MS) {
+      delete jobs[key];
+    }
+  });
+  return jobs;
+}
+
+function savedAppleJob(trackID, quality) {
+  var jobs = pendingAppleJobs();
+  var key = appleJobKey(trackID, quality);
+  return Object.prototype.hasOwnProperty.call(jobs, key) ? String(jobs[key].id) : "";
+}
+
+function rememberAppleJob(trackID, quality, jobID) {
+  var jobs = pendingAppleJobs();
+  var key = appleJobKey(trackID, quality);
+  if (jobID) {
+    jobs[key] = { id: jobID, at: Date.now() };
+  } else if (Object.prototype.hasOwnProperty.call(jobs, key)) {
+    delete jobs[key];
+  } else {
+    return;
+  }
+  var keys = Object.keys(jobs).sort(function(a, b) {
+    return Number(jobs[b].at || 0) - Number(jobs[a].at || 0);
+  });
+  for (var i = APPLE_PENDING_JOB_LIMIT; i < keys.length; i++) delete jobs[keys[i]];
+  try {
+    storage.set(APPLE_PENDING_JOBS_KEY, JSON.stringify(jobs));
+  } catch (e) {}
+}
+
+function appleCancelled(error) {
+  return operationCancelled() || /cancel/i.test(String(error && error.message || ""));
+}
+
+// The server can ask for a longer wait between status polls.
+function appleJobPollDelay(status) {
+  var hinted = Number(status && status.poll_after_ms || 0);
+  if (!isFinite(hinted) || hinted <= 0) return APPLE_JOB_POLL_MS;
+  return Math.max(APPLE_JOB_POLL_MS, Math.min(APPLE_JOB_POLL_MAX_MS, Math.round(hinted)));
+}
+
+function appleTrackURL(trackID, options) {
+  var prepared = options && options.preparedContext || {};
+  var track = prepared.track || prepared.formatted_track || prepared.web_metadata || {};
+  var direct = String(
+    track.external_urls || track.url ||
+    track.external_links && track.external_links.apple_music_track || ""
+  ).trim();
+  if (/^https:\/\/music\.apple\.com\//i.test(direct)) return direct;
+  try {
+    var fetched = getTrack(trackID);
+    direct = String(fetched && (
+      fetched.external_urls || fetched.external_links && fetched.external_links.apple_music_track
+    ) || "").trim();
+    if (/^https:\/\/music\.apple\.com\//i.test(direct)) return direct;
+  } catch (e) {}
+  return "https://music.apple.com/" + state.storefront + "/song/" + trackID;
+}
+
+function validAppleMediaURL(value) {
+  return /^https:\/\/(?:api\.zarz\.moe\/v2\/media\/app\/[A-Za-z0-9_-]{16,80}|media\.zarz\.moe\/m\/[a-f0-9]{48})\?token=[A-Za-z0-9_.-]+$/.test(
+    String(value || "")
+  );
+}
+
+function waitForAppleJob(jobID, onProgress) {
+  for (var attempt = 0; attempt < 400; attempt++) {
+    if (operationCancelled()) throw new Error("request cancelled");
+    if (appleResolutionRemainingMs() <= APPLE_REQUEST_RESERVE_MS) throw appleStillPreparing();
+    var status;
+    try {
+      status = signedJSON("GET", "/dl/app/status/" + encodeURIComponent(jobID), null, {});
+    } catch (e) {
+      // The gateway marks a brief upstream 5xx on status as safe to repeat.
+      if (!e.retryable || e.needsVerification) throw e;
+      var wait = e.retryAfterSeconds > 0 ? e.retryAfterSeconds * 1000 : 2000;
+      wait = Math.max(APPLE_JOB_POLL_MS, Math.min(APPLE_JOB_POLL_MAX_MS, wait));
+      if (appleResolutionRemainingMs() <= wait + APPLE_REQUEST_RESERVE_MS) throw appleStillPreparing();
+      if (!cancellableSleep(wait)) throw new Error("request cancelled");
+      continue;
+    }
+    if (status.status === "completed") {
+      if (!validAppleMediaURL(status.download_url)) {
+        throw new Error("Apple Music returned an invalid media address");
+      }
+      return status;
+    }
+    if (status.status === "failed") {
+      var failed = new Error(status.error || "Apple Music download could not be completed");
+      failed.code = String(status.error_code || "APPLE_DOWNLOAD_FAILED");
+      throw failed;
+    }
+    if (status.status !== "queued" && status.status !== "downloading") {
+      throw new Error("Apple Music returned an invalid job status");
+    }
+    if (onProgress) onProgress(Math.min(75, 4 + Math.floor(attempt / 6)));
+    var delay = appleJobPollDelay(status);
+    if (appleResolutionRemainingMs() <= delay + APPLE_REQUEST_RESERVE_MS) throw appleStillPreparing();
+    if (!cancellableSleep(delay)) throw new Error("request cancelled");
+  }
+  var timeout = new Error("Apple Music download timed out");
+  timeout.code = "APPLE_PROVIDER_TIMEOUT";
+  timeout.retryable = true;
+  throw timeout;
+}
+
+// Keeps the job while a later attempt can still finish it.
+function finishAppleJob(trackID, quality, jobID, onProgress) {
+  var completed;
+  try {
+    completed = waitForAppleJob(jobID, onProgress);
+  } catch (e) {
+    if (!e.needsVerification && !e.retryable && !appleCancelled(e)) {
+      rememberAppleJob(trackID, quality, "");
+    }
+    throw e;
+  }
+  rememberAppleJob(trackID, quality, "");
+  if (String(completed.codec || "") !== quality.codec) {
+    throw new Error("Apple Music changed the requested audio format");
+  }
+  return completed;
+}
+
+function resumeAppleJob(trackID, quality, onProgress) {
+  var jobID = savedAppleJob(trackID, quality);
+  if (!jobID) return null;
+  try {
+    return finishAppleJob(trackID, quality, jobID, onProgress);
+  } catch (e) {
+    if (e.needsVerification || e.retryable || appleCancelled(e)) throw e;
+  }
+  return null;
+}
+
+function appleDownloadDescriptor(trackID, quality, options, onProgress, fresh) {
+  if (!quality.lossless && !fresh) {
+    var resumed = resumeAppleJob(trackID, quality, onProgress);
+    if (resumed) return resumed;
+  }
+  var url = appleTrackURL(trackID, options);
+  var ticket = signedJSON("POST", "/tickets", {
+    capability: "download_ticket",
+    provider: "app",
+    resource_hash: utils.sha256("apple:track:" + url.toLowerCase())
+  }, {});
+  if (!ticket.ticket_id) throw new Error("Apple Music download authorization failed");
+  var result = signedJSON("POST", "/dl/app/download", {
+    url: url,
+    codec: quality.codec
+  }, { "X-Zarz-Ticket": ticket.ticket_id });
+  if (quality.lossless) {
+    if (result.codec !== "alac" || result.requested_codec !== "alac" ||
+        result.delivery !== "direct_stream" || !validAppleMediaURL(result.download_url)) {
+      throw new Error("Apple Music lossless did not return an exact ALAC stream");
+    }
+    return result;
+  }
+  if (!APPLE_JOB_ID.test(String(result.job_id || ""))) {
+    throw new Error("Apple Music did not create a download job");
+  }
+  rememberAppleJob(trackID, quality, String(result.job_id));
+  return finishAppleJob(trackID, quality, String(result.job_id), onProgress);
+}
+
+function checkAvailability(isrc, title, artistName, options) {
+  options = options || {};
+  var direct = directAppleTrackID(options.track || options);
+  if (direct) {
+    return { available: true, track_id: direct, prepared_context: { track: getTrack(direct) } };
+  }
+  var query = ((title || "") + " " + (artistName || "")).trim() || String(isrc || "").trim();
+  if (!query) return { available: false, reason: "No track identity supplied" };
+  // The app sends the album inside `options.track`.
+  var requested = options.track || {};
+  try {
+    var match = findBestMatch(
+      searchAppleSongs(query, 12),
+      title,
+      artistName,
+      options.album_name || options.album || requested.album_name || requested.album || "",
+      Number(options.duration_ms || 0),
+      isrc
+    );
+    if (!match || !match.id) return { available: false, reason: "No matching Apple Music recording available" };
+    var formatted = formatSong(match);
+    return {
+      available: true,
+      track_id: String(match.id),
+      prepared_context: { track: formatted }
+    };
+  } catch (e) {
+    return { available: false, reason: e.message || String(e) };
+  }
+}
+
+function transferAppleMedia(descriptor, path, quality, onProgress) {
+  return file.download(descriptor.download_url, path, {
+    headers: {
+      "User-Agent": typeof utils.appUserAgent === "function" ? utils.appUserAgent() : "Mornye/5.3.0"
+    },
+    resume: !quality.lossless,
+    persistentCheckpoint: !quality.lossless,
+    maxAttempts: quality.lossless ? 1 : 2,
+    trackItemBytes: true,
+    onProgress: function (done, total) {
+      if (onProgress && total > 0) onProgress(Math.min(99, 76 + Math.floor(done * 23 / total)));
+    }
+  }) || {};
+}
+
+// A lossless request the server refuses as supporter-only gets AAC 256 instead.
+function resolveAppleDownload(trackID, quality, options, onProgress, fresh) {
+  try {
+    return { quality: quality, descriptor: appleDownloadDescriptor(trackID, quality, options, onProgress, fresh) };
+  } catch (e) {
+    if (!quality.lossless || String(e.code || "").toUpperCase() !== "SUPPORTER_REQUIRED") throw e;
+    var fallback = appleDownloadQuality("AAC_256");
+    return { quality: fallback, descriptor: appleDownloadDescriptor(trackID, fallback, options, onProgress, fresh) };
+  }
+}
+
+var MP4_TOP_LEVEL_BOXES = ["ftyp", "styp", "moov", "mdat", "free", "skip", "wide"];
+
+// Reads the first box name; a server error page saved as .m4a has none.
+function isAppleMediaFile(path) {
+  if (typeof file.readBytes !== "function") return true;
+  try {
+    var head = file.readBytes(path, { offset: 0, length: 8, encoding: "hex" });
+    var hex = String(head && head.data || "");
+    if (hex.length < 16) return !(head && head.success);
+    var name = "";
+    for (var i = 8; i < 16; i += 2) name += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16));
+    return MP4_TOP_LEVEL_BOXES.indexOf(name) >= 0;
+  } catch (e) {
+    return true;
+  }
+}
+
+var APPLE_TRANSFER_ERROR_TYPES = {
+  rate_limited: "rate_limit",
+  expired_stream: "network",
+  transient_network: "network"
+};
+
+function appleTransferFailure(transfer) {
+  var type = String(transfer.error_type || "");
+  var retryAfter = Number(transfer.retry_after_seconds) || 0;
+  var message = transfer.error || "Apple Music transfer failed";
+  if (type === "rate_limited" && retryAfter > 0) message += " (retry after " + retryAfter + " seconds)";
+  return {
+    success: false,
+    error_message: message,
+    error_type: APPLE_TRANSFER_ERROR_TYPES[type] || type || "network",
+    retry_after_seconds: retryAfter
+  };
+}
+
+function appleErrorType(e) {
+  var code = String(e && e.code || "").toUpperCase();
+  if (e && e.needsVerification) return "verification_required";
+  if (operationCancelled() || /cancel/i.test(String(e && e.message || e))) return "cancelled";
+  if (code === "APPLE_STILL_PREPARING") return "network";
+  if (e && e.status === 429) return "rate_limit";
+  if (code === "SUPPORTER_REQUIRED" || code === "APPLE_CODEC_UNAVAILABLE") return "quality_unavailable";
+  if (e && (e.retryable || e.status === 503)) return "provider_unavailable";
+  return "runtime_error";
+}
+
+function download(trackValue, qualityValue, outputPath, onProgress, options) {
+  try {
+    var trackID = downloadTrackID(trackValue);
+    var quality = appleDownloadQuality(qualityValue);
+    options = options || {};
+    var path = String(outputPath || "");
+    if (!path) throw new Error("Download destination required");
+    var slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    var dot = path.lastIndexOf(".");
+    path = (dot > slash ? path.slice(0, dot) : path) + ".m4a";
+    if (onProgress) onProgress(2);
+    var resolved = resolveAppleDownload(trackID, quality, options, onProgress, false);
+    quality = resolved.quality;
+    var transfer = transferAppleMedia(resolved.descriptor, path, quality, onProgress);
+    if (!transfer.success && transfer.error_type === "expired_stream" && !operationCancelled()) {
+      // The media address expired: ask for a new one once.
+      rememberAppleJob(trackID, quality, "");
+      resolved = resolveAppleDownload(trackID, quality, options, onProgress, true);
+      quality = resolved.quality;
+      transfer = transferAppleMedia(resolved.descriptor, path, quality, onProgress);
+    }
+    if (!transfer.success) return appleTransferFailure(transfer);
+    rememberAppleJob(trackID, quality, "");
+    var saved = transfer.path || path;
+    if (!isAppleMediaFile(saved)) {
+      try { file.delete(saved); } catch (e) {}
+      throw new Error("Apple Music returned a file that is not audio");
+    }
+    var metadata = options && options.preparedContext && (
+      options.preparedContext.track || options.preparedContext.formatted_track
+    ) || getTrack(trackID) || {};
+    if (onProgress) onProgress(100);
+    return Object.assign({}, metadata, {
+      success: true,
+      file_path: saved,
+      title: metadata.name || "",
+      artist: metadata.artists || "",
+      album: metadata.album_name || "",
+      audio_codec: quality.fileCodec,
+      actual_container: "m4a",
+      actual_extension: ".m4a",
+      output_extension: ".m4a",
+      requires_container_conversion: false
+    });
+  } catch (e) {
+    var type = appleErrorType(e);
+    var retryAfter = Number(e && e.retryAfterSeconds || 0);
+    var message = String(e && e.message || e);
+    // The queue reads the wait from the message.
+    if (type === "rate_limit" && retryAfter > 0) message += " (retry after " + retryAfter + " seconds)";
+    return {
+      success: false,
+      error_message: message,
+      error_type: type,
+      retry_after_seconds: retryAfter
+    };
+  }
+}
+
+// ============================================
 // REGISTER EXTENSION
 // ============================================
 
@@ -2912,7 +3345,12 @@ registerExtension({
   getRelatedTracks: getRelatedTracks,
   searchTracks: searchTracks,
   enrichTrack: enrichTrack,
-  fetchLyrics: fetchLyrics
+  fetchLyrics: fetchLyrics,
+  completeGrant: function (grant) {
+    return arguments.length ? session.completeGrant(grant) : session.completeGrant();
+  },
+  checkAvailability: checkAvailability,
+  download: download
 });
 
 log.info("Apple Music Extension loaded!");

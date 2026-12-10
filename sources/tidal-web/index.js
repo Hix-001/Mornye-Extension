@@ -2,7 +2,22 @@ var CONFIG = {
   apiBaseURL: "https://tidal.com/v1",
   resourceBaseURL: "https://resources.tidal.com",
   downloadAPIURL: "/dl/tid",
-  publicToken: "49YxDN9a2aFV6RTG",
+  publicToken: "CzET4vdadNUFQ5JU",
+  // TIDAL's public web tokens. It can close an endpoint for one of them:
+  // search has answered "A user is required" for 49Yx... since 2026-11-18.
+  publicTokens: ["CzET4vdadNUFQ5JU", "49YxDN9a2aFV6RTG"],
+  // The public client TIDAL's own web app uses for visitors who are not
+  // signed in. Since 2026-11-20 search no longer answers the x-tidal-token
+  // header, only the access token this client is given.
+  authTokenURL: "https://auth.tidal.com/v1/oauth2/token",
+  webClientID: "txNoH4kkV41MfH25",
+  webClientKey: "dQjy0MinCEvxi1O4UmxvxWnDjt4cgHBPw8ll6nYBk98=",
+  // Where that client is read from again once TIDAL refuses the one above,
+  // and how long to wait before reading it another time.
+  webAppURL: "https://desktop.tidal.com/",
+  webClientLookupIntervalMs: 6 * 60 * 60 * 1000,
+  webClientRetryMs: 10 * 60 * 1000,
+  webClientMaxScripts: 6,
   countryCode: "US",
   locale: "en_US",
   deviceType: "BROWSER",
@@ -88,6 +103,7 @@ function initialize(settings) {
 
 function cleanup() {
   METADATA_CACHE.clear();
+  WEB_SESSION.token = "";
   return true;
 }
 
@@ -229,12 +245,21 @@ function albumArtistNames(track) {
   return String(track.artist && track.artist.name || "").trim();
 }
 
-function requestHeaders() {
+function requestHeaders(token) {
   return {
     "Accept": "application/json",
     "User-Agent": requestUserAgent(),
-    "x-tidal-token": CONFIG.publicToken
+    "x-tidal-token": token || CONFIG.publicToken
   };
+}
+
+// The token in use first, then the other known ones.
+function publicTokenOrder() {
+  var tokens = [CONFIG.publicToken];
+  for (var i = 0; i < CONFIG.publicTokens.length; i++) {
+    if (tokens.indexOf(CONFIG.publicTokens[i]) < 0) tokens.push(CONFIG.publicTokens[i]);
+  }
+  return tokens;
 }
 
 function mergeHeaders(base, extra) {
@@ -282,15 +307,269 @@ function buildMetadataURL(path, extraQuery) {
   return CONFIG.apiBaseURL + "/" + normalizedPath + separator + query.join("&");
 }
 
+// The access token of the signed-out web session, and the kinds of
+// endpoint ("search", "tracks", ...) that answer it and no public token.
+var WEB_SESSION = {
+  token: "",
+  expiresAt: 0,
+  kinds: { search: true },
+  client: null
+};
+var WEB_CLIENT_STORAGE_KEY = "webClient";
+
+function endpointKind(url) {
+  var match = /\/v1\/([^/?]+)/.exec(String(url || ""));
+  return match ? match[1] : "";
+}
+
+function validWebClient(id, key) {
+  return /^[A-Za-z0-9]{12,40}$/.test(String(id || "")) &&
+    /^[A-Za-z0-9+\/=_-]{20,120}$/.test(String(key || ""));
+}
+
+// The client in use: the one read from the web app earlier, or the built-in
+// one. A saved client of an older version's built-in one is dropped.
+function webClient() {
+  if (WEB_SESSION.client) return WEB_SESSION.client;
+  var client = { id: CONFIG.webClientID, key: CONFIG.webClientKey, lookedAt: 0 };
+  try {
+    var saved = typeof storage !== "undefined" ? storage.get(WEB_CLIENT_STORAGE_KEY) : null;
+    if (typeof saved === "string") saved = JSON.parse(saved);
+    if (saved && saved.base === CONFIG.webClientID) {
+      client.lookedAt = Number(saved.lookedAt) || 0;
+      if (validWebClient(saved.id, saved.key)) {
+        client.id = String(saved.id);
+        client.key = String(saved.key);
+      }
+    }
+  } catch (e) {}
+  WEB_SESSION.client = client;
+  return client;
+}
+
+function saveWebClient(client) {
+  try {
+    if (typeof storage === "undefined") return;
+    storage.set(WEB_CLIENT_STORAGE_KEY, {
+      base: CONFIG.webClientID,
+      id: client.id,
+      key: client.key,
+      lookedAt: client.lookedAt
+    });
+  } catch (e) {}
+}
+
+// The production client the web app requests visitor tokens with, as its
+// script declares it: [id, {authType: clientCredentials, env: PROD, publicKey}].
+function parseWebClient(script) {
+  var text = String(script || "");
+  var entry = /\[\s*([A-Za-z_$][\w$]*|[`"'][^`"']+[`"'])\s*,\s*\{([^{}]*)\}\s*\]/g;
+  var from = 0;
+  while (true) {
+    var at = text.indexOf("clientCredentials", from);
+    if (at < 0) return null;
+    from = at + 1;
+    var start = Math.max(0, at - 120);
+    var part = text.slice(start, at + 300);
+    entry.lastIndex = 0;
+    var match;
+    while ((match = entry.exec(part))) {
+      var fields = match[2];
+      if (fields.indexOf("clientCredentials") < 0 || !/[`"']PROD[`"']/.test(fields)) continue;
+      var key = /publicKey\s*:\s*[`"']([^`"']+)[`"']/.exec(fields);
+      var id = match[1];
+      if (/^[`"']/.test(id)) {
+        id = id.slice(1, -1);
+      } else {
+        // A name: the id is the string that name is given nearest to here,
+        // as a minified script uses a name again elsewhere.
+        var named = new RegExp("(?:^|[^\\w$])" + id.replace(/\$/g, "\\$") +
+          "\\s*=\\s*[`\"']([^`\"']+)[`\"']", "g");
+        var nearest = -1;
+        var given;
+        id = "";
+        while ((given = named.exec(text))) {
+          var distance = Math.abs(given.index - at);
+          if (nearest >= 0 && distance >= nearest) continue;
+          nearest = distance;
+          id = given[1];
+        }
+      }
+      if (key && validWebClient(id, key[1])) return { id: id, key: key[1] };
+    }
+  }
+}
+
+function webAppText(url) {
+  var response = http.get(url, { "Accept": "*/*", "User-Agent": requestUserAgent() });
+  if (!response || response.error || response.statusCode !== 200) return "";
+  return String(response.body || "");
+}
+
+// Reads the client out of the scripts the web app's page loads.
+function lookUpWebClient() {
+  var origin = /^https:\/\/[^/]+/.exec(CONFIG.webAppURL)[0];
+  var page = webAppText(CONFIG.webAppURL);
+  if (!page) throw new Error("the web app did not answer");
+  var scripts = [];
+  var link = /(?:src|href)\s*=\s*["']([^"']+\.js)(?:\?[^"']*)?["']/g;
+  var match;
+  while ((match = link.exec(page))) {
+    var url = match[1];
+    if (url.charAt(0) === "/" && url.charAt(1) !== "/") url = origin + url;
+    else if (!/^[a-z]+:|^\/\//i.test(url)) url = CONFIG.webAppURL + url;
+    if (url.indexOf(origin + "/") !== 0 || scripts.indexOf(url) >= 0) continue;
+    // The app's own script holds the client; libraries are read after it.
+    if (/\/index[^/]*$/.test(url)) scripts.unshift(url);
+    else scripts.push(url);
+  }
+  for (var i = 0; i < scripts.length && i < CONFIG.webClientMaxScripts; i++) {
+    var client = parseWebClient(webAppText(scripts[i]));
+    if (client) return client;
+  }
+  return null;
+}
+
+function requestWebGrant(client) {
+  return http.post(
+    CONFIG.authTokenURL,
+    "client_id=" + encodeURIComponent(client.id) +
+      "&client_secret=" + encodeURIComponent(client.key) +
+      "&grant_type=client_credentials",
+    {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "Accept": "application/json",
+      "User-Agent": requestUserAgent()
+    }
+  );
+}
+
+// Keeps the access token of a grant; empty when the answer holds none.
+function keepWebToken(response) {
+  if (!response || response.error || response.statusCode !== 200) return "";
+  var data;
+  try {
+    data = JSON.parse(response.body);
+  } catch (e) {
+    return "";
+  }
+  var token = String(data && data.access_token || "");
+  if (!token) return "";
+  var lifetime = Number(data.expires_in) || 3600;
+  WEB_SESSION.token = token;
+  // Renewed a minute early, so a request never leaves with a dying token.
+  WEB_SESSION.expiresAt = Date.now() + Math.max(60, lifetime - 60) * 1000;
+  return token;
+}
+
+// True when the web app uses another client by now and TIDAL gave it a
+// token, which is then the session's. The app is read at most once per
+// interval: its scripts are a few megabytes.
+function refreshWebClient() {
+  var current = webClient();
+  var now = Date.now();
+  if (current.lookedAt && Math.abs(now - current.lookedAt) < CONFIG.webClientLookupIntervalMs) {
+    return false;
+  }
+  current.lookedAt = now;
+  var found = null;
+  try {
+    found = lookUpWebClient();
+  } catch (e) {
+    log.warn("[TidalWeb] Web client lookup failed: " + e);
+    // Not read at all, as when offline: tried again after a short while.
+    current.lookedAt = now - CONFIG.webClientLookupIntervalMs + CONFIG.webClientRetryMs;
+  }
+  var changed = !!found && (found.id !== current.id || found.key !== current.key);
+  // A client is taken over only once it has proven itself with a token.
+  if (changed && keepWebToken(requestWebGrant(found))) {
+    log.info("[TidalWeb] TIDAL's web app uses another client now; using it from now on");
+    current.id = found.id;
+    current.key = found.key;
+  } else {
+    changed = false;
+  }
+  saveWebClient(current);
+  return changed;
+}
+
+// Empty when TIDAL gives none; the public tokens are then all there is.
+function webAccessToken(renew) {
+  if (!renew && WEB_SESSION.token && Date.now() < WEB_SESSION.expiresAt) {
+    return WEB_SESSION.token;
+  }
+  WEB_SESSION.token = "";
+  if (!http || typeof http.post !== "function") return "";
+  var response = requestWebGrant(webClient());
+  var token = keepWebToken(response);
+  if (token) return token;
+  // The client itself refused: the web app may have moved to another one.
+  var refused = response && !response.error &&
+    [400, 401, 403].indexOf(response.statusCode) >= 0;
+  if (refused && refreshWebClient()) return WEB_SESSION.token;
+  log.warn("[TidalWeb] No web session: " +
+    (response ? response.error || "HTTP " + response.statusCode : "request failed"));
+  return "";
+}
+
+// Null when there is no session to ask with. A 401 is asked again with a
+// new token, then with the token of the client the web app uses by now.
+function getWithWebSession(url) {
+  var response = null;
+  for (var attempt = 0; attempt < 3; attempt++) {
+    if (attempt === 2 && !refreshWebClient()) break;
+    var token = attempt === 2 ? WEB_SESSION.token : webAccessToken(attempt > 0);
+    if (!token) return response;
+    response = http.get(url, {
+      "Accept": "application/json",
+      "User-Agent": requestUserAgent(),
+      "Authorization": "Bearer " + token
+    });
+    if (!response || response.error) {
+      throw new Error(response && response.error ? response.error : "request failed");
+    }
+    if (response.statusCode !== 401) break;
+  }
+  return response;
+}
+
+// A token TIDAL refuses with 401 gives way to the next one, and the token
+// that answered is used from then on. An endpoint that refuses them all is
+// asked with the web session, which is asked first from then on.
 function getJSON(url) {
-  var response = http.get(url, requestHeaders());
-  if (!response || response.error) {
-    throw new Error(response && response.error ? response.error : "request failed");
+  var kind = endpointKind(url);
+  var response = null;
+  if (WEB_SESSION.kinds[kind]) {
+    response = getWithWebSession(url);
+    if (response && response.statusCode === 200) return JSON.parse(response.body);
+    if (response && response.statusCode !== 401) {
+      throw new Error("HTTP " + response.statusCode + " for " + url);
+    }
   }
-  if (response.statusCode !== 200) {
-    throw new Error("HTTP " + response.statusCode + " for " + url);
+  var tokens = publicTokenOrder();
+  for (var i = 0; i < tokens.length; i++) {
+    response = http.get(url, requestHeaders(tokens[i]));
+    if (!response || response.error) {
+      throw new Error(response && response.error ? response.error : "request failed");
+    }
+    if (response.statusCode === 200) {
+      if (CONFIG.publicToken !== tokens[i]) {
+        log.info("[TidalWeb] Public token " + (i + 1) + " of " + tokens.length + " answered; using it from now on");
+        CONFIG.publicToken = tokens[i];
+      }
+      return JSON.parse(response.body);
+    }
+    if (response.statusCode !== 401) break;
   }
-  return JSON.parse(response.body);
+  if (response.statusCode === 401 && kind && !WEB_SESSION.kinds[kind]) {
+    var answer = getWithWebSession(url);
+    if (answer && answer.statusCode === 200) {
+      log.info("[TidalWeb] " + kind + " now needs the web session; using it from now on");
+      WEB_SESSION.kinds[kind] = true;
+      return JSON.parse(answer.body);
+    }
+  }
+  throw new Error("HTTP " + response.statusCode + " for " + url);
 }
 
 function postJSON(url, body, headers) {
@@ -995,20 +1274,26 @@ function isCDLosslessInfo(downloadInfo) {
   return false;
 }
 
-function satisfiesQuality(downloadInfo, quality) {
+function satisfiesQuality(downloadInfo, quality, strict) {
   var normalized = normalizeDownloadQuality(quality);
   if (normalized === "DOLBY_ATMOS") return isDolbyAtmosInfo(downloadInfo);
-  if (normalized === "HI_RES_LOSSLESS") return isLosslessInfo(downloadInfo);
+  // Strict: a 16-bit FLAC does not satisfy a hi-res request.
+  if (normalized === "HI_RES_LOSSLESS") return strict ? isHiResInfo(downloadInfo) : isLosslessInfo(downloadInfo);
   if (normalized === "LOSSLESS") return isCDLosslessInfo(downloadInfo);
   return true;
 }
 
-function buildFallbackQualities(quality) {
+function buildFallbackQualities(quality, allowFallback) {
   var normalized = normalizeDownloadQuality(quality);
   if (normalized === "DOLBY_ATMOS") {
+    // With the host's quality fallback off, a stereo file is useless: the
+    // host deletes it and asks the next provider anyway. Stop at Atmos.
+    if (allowFallback === false) return ["DOLBY_ATMOS"];
     return ["DOLBY_ATMOS", "HI_RES_LOSSLESS", "LOSSLESS"];
   }
   if (normalized === "HI_RES_LOSSLESS") {
+    // Without host fallback a 16-bit file is useless: the host deletes it.
+    if (allowFallback === false) return ["HI_RES_LOSSLESS"];
     return ["HI_RES_LOSSLESS", "LOSSLESS"];
   }
   return [normalized || "LOSSLESS"];
@@ -1198,10 +1483,10 @@ function isDeterministicDownloadError(error) {
     /^(?:Download API|mirror) returned PREVIEW asset$/.test(message);
 }
 
-function tryMirrorDownloadInfo(trackID, quality, candidate, attempt, rejectedCandidates, qualityErrors) {
+function tryMirrorDownloadInfo(trackID, quality, candidate, attempt, rejectedCandidates, qualityErrors, strict) {
   try {
     var mirrorDownloadInfo = fetchMirrorDownloadInfo(trackID, candidate, rejectedCandidates);
-    if (satisfiesQuality(mirrorDownloadInfo, candidate)) {
+    if (satisfiesQuality(mirrorDownloadInfo, candidate, strict)) {
       mirrorDownloadInfo.resolvedQuality = candidate === "HI_RES_LOSSLESS" && !isHiResInfo(mirrorDownloadInfo)
         ? "LOSSLESS" : candidate;
       mirrorDownloadInfo.requestedQuality = normalizeDownloadQuality(quality);
@@ -1216,8 +1501,9 @@ function tryMirrorDownloadInfo(trackID, quality, candidate, attempt, rejectedCan
   return null;
 }
 
-function fetchDownloadInfo(trackID, quality, rejectedCandidates) {
-  var fallbacks = buildFallbackQualities(quality);
+function fetchDownloadInfo(trackID, quality, rejectedCandidates, allowFallback) {
+  var fallbacks = buildFallbackQualities(quality, allowFallback);
+  var strict = allowFallback === false && normalizeDownloadQuality(quality) === "HI_RES_LOSSLESS";
   var allErrors = [];
   var maxRetries = CONFIG.maxDownloadAttempts;
   var hasMirrors = !!(CONFIG.mirrorBaseURLs && CONFIG.mirrorBaseURLs.length);
@@ -1243,7 +1529,7 @@ function fetchDownloadInfo(trackID, quality, rejectedCandidates) {
       var deterministic = false;
       var retryAfterMs = 0;
       if (CONFIG.preferMirrors && candidate !== "DOLBY_ATMOS") {
-        var preferredDownloadInfo = tryMirrorDownloadInfo(trackID, quality, candidate, attempt, rejectedCandidates, qualityErrors);
+        var preferredDownloadInfo = tryMirrorDownloadInfo(trackID, quality, candidate, attempt, rejectedCandidates, qualityErrors, strict);
         if (preferredDownloadInfo) return preferredDownloadInfo;
       }
       if (!apiExhausted) {
@@ -1251,7 +1537,7 @@ function fetchDownloadInfo(trackID, quality, rejectedCandidates) {
           if (!apiTicketID) apiTicketID = signedTicket("tid", "track", trackID);
           var apiDownloadInfo = fetchAPIDownloadInfo(trackID, candidate, apiTicketID);
           apiTicketID = "";
-          if (satisfiesQuality(apiDownloadInfo, candidate)) {
+          if (satisfiesQuality(apiDownloadInfo, candidate, strict)) {
             // Max is a preference. Keep a usable CD FLAC response rather than
             // discarding it and risking another request for the same stream.
             apiDownloadInfo.resolvedQuality = candidate === "HI_RES_LOSSLESS" && !isHiResInfo(apiDownloadInfo)
@@ -1286,7 +1572,7 @@ function fetchDownloadInfo(trackID, quality, rejectedCandidates) {
       }
 
       if (!CONFIG.preferMirrors && candidate !== "DOLBY_ATMOS") {
-        var mirrorDownloadInfo = tryMirrorDownloadInfo(trackID, quality, candidate, attempt, rejectedCandidates, qualityErrors);
+        var mirrorDownloadInfo = tryMirrorDownloadInfo(trackID, quality, candidate, attempt, rejectedCandidates, qualityErrors, strict);
         if (mirrorDownloadInfo) return mirrorDownloadInfo;
       }
 
@@ -1615,6 +1901,43 @@ function resolveDownloadQualityForTrack(track, requestedQuality) {
 
   log.info("[TidalWeb] Track metadata reports 16-bit Lossless; using LOSSLESS instead of HI_RES_LOSSLESS");
   return "LOSSLESS";
+}
+
+// true = hi-res, false = explicitly not hi-res, null = metadata missing
+// (do not skip on unknown: the real check happens after the transfer).
+function tidalHiResState(rawTrack) {
+  if (!rawTrack) return null;
+  var tags = tidalMediaTags(rawTrack);
+  var audioQuality = String(rawTrack.audioQuality || "").toUpperCase();
+  if (audioQuality === "HI_RES" || audioQuality === "HI_RES_LOSSLESS" ||
+      tidalHasTag(tags, "HIRES_LOSSLESS") || tidalHasTag(tags, "HI_RES_LOSSLESS")) {
+    return true;
+  }
+  if (audioQuality === "LOSSLESS" || audioQuality === "HIGH" || audioQuality === "LOW" ||
+      tidalHasTag(tags, "LOSSLESS")) {
+    return false;
+  }
+  return null;
+}
+
+function tidalQualityInfo(rawTrack, formattedTrack) {
+  var state = tidalHiResState(rawTrack);
+  var declared = String(rawTrack && rawTrack.audioQuality || "").toUpperCase();
+  return {
+    max_quality: state === true ? "HI_RES_LOSSLESS" : (state === false ? (declared || "LOSSLESS") : "UNKNOWN"),
+    quality_label: formattedTrack && formattedTrack.audio_quality || "",
+    hires: state,
+    has_atmos: tidalAudioModes(rawTrack || {}) === "DOLBY_ATMOS"
+  };
+}
+
+// checkAvailability options: the host must pass quality and allowFallback
+// (or allow_fallback) for the strict check to apply.
+function availabilityStrictHiRes(options) {
+  options = options || {};
+  var fallback = options.allowFallback !== undefined ? options.allowFallback : options.allow_fallback;
+  var quality = String(options.quality || "").trim();
+  return fallback === false && !!quality && normalizeDownloadQuality(quality) === "HI_RES_LOSSLESS";
 }
 
 function tidalAudioQualityLabel(track) {
@@ -2567,9 +2890,17 @@ function checkAvailability(isrc, trackName, artistName, options) {
         var directRawTrack = fetchTrack(stripPrefix(directTrackId));
         var directTrack = hydrateRawTrack(directRawTrack);
         if (tidalTrackMatchesRequest(directTrack, isrc, trackName, artistName, expectedDurationMs)) {
+          if (availabilityStrictHiRes(options) && tidalHiResState(directRawTrack) === false) {
+            return {
+              available: false,
+              reason: "No hi-res on TIDAL",
+              quality: tidalQualityInfo(directRawTrack, directTrack)
+            };
+          }
           return {
             available: true,
             track_id: stripPrefix(directTrackId),
+            quality: tidalQualityInfo(directRawTrack, directTrack),
             prepared_context: {
               track_id: stripPrefix(directTrackId),
               raw_track: directRawTrack,
@@ -2638,9 +2969,17 @@ function checkAvailability(isrc, trackName, artistName, options) {
         reason: "Prepared TIDAL track no longer matched the request"
       };
     }
+    if (availabilityStrictHiRes(options) && tidalHiResState(preparedRawTrack) === false) {
+      return {
+        available: false,
+        reason: "No hi-res on TIDAL",
+        quality: tidalQualityInfo(preparedRawTrack, preparedFormattedTrack)
+      };
+    }
     return {
       available: true,
       track_id: bestTrackId,
+      quality: tidalQualityInfo(preparedRawTrack, preparedFormattedTrack),
       prepared_context: {
         track_id: bestTrackId,
         raw_track: preparedRawTrack,
@@ -2687,6 +3026,16 @@ function download(trackID, quality, outputPath, onProgress, options) {
       }
     }
 
+    var strictHiRes = options.allowFallback === false &&
+      normalizeDownloadQuality(quality) === "HI_RES_LOSSLESS";
+    if (strictHiRes && tidalHiResState(rawTrack) === false) {
+      return {
+        success: false,
+        error_message: "TIDAL reports no hi-res for this track; skipped before download",
+        error_type: "quality_unavailable"
+      };
+    }
+
     progressPercent(onProgress, 5);
 
     var downloadInfo = null;
@@ -2698,7 +3047,7 @@ function download(trackID, quality, outputPath, onProgress, options) {
     var refreshedExpiredStream = false;
 
     for (var attempt = 0; attempt < maxTransfers; attempt++) {
-      downloadInfo = fetchDownloadInfo(trackID, downloadQuality, rejectedCandidates);
+      downloadInfo = fetchDownloadInfo(trackID, downloadQuality, rejectedCandidates, options.allowFallback);
       actualOutputPath = ensureOutputExtension(
         outputPath,
         inferOutputExtension(downloadInfo, downloadQuality)
@@ -2796,8 +3145,9 @@ function download(trackID, quality, outputPath, onProgress, options) {
       success: false,
       error_message: errorMessage,
       error_type: isVerificationRequiredError(e) ? "verification_required" :
+        (/returned lower tier than requested/.test(errorMessage) ? "quality_unavailable" :
         (e && e.code === "RESOLUTION_TIMEOUT" ? "timeout" :
-          (/download cancelled/i.test(errorMessage) ? "cancelled" : "runtime_error")),
+          (/download cancelled/i.test(errorMessage) ? "cancelled" : "runtime_error"))),
       retry_after_seconds: Math.ceil(Number(e && e.retryAfterMs || 0) / 1000)
     };
   }
