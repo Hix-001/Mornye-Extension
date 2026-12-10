@@ -735,3 +735,12 @@ test('album recovery stops after cancellation during search or hydration', () =>
     assert.equal(hydrated, stage === 'search' ? 0 : 1);
   }
 });
+
+test('widgetStore and storeBaseURL map regional country codes to Qobuz locales', () => {
+  const c = runtime();
+  for (const [country, locale] of [['JP', 'jp-ja'], ['FR', 'fr-fr'], ['DE', 'de-de'], ['US', 'us-en'], ['IN', 'in-en']]) {
+    c.initialize({ countryCode: country });
+    assert.equal(c.widgetStore(), locale);
+    assert.equal(c.CONFIG.storeBaseURL, `https://www.qobuz.com/${locale}`);
+  }
+});

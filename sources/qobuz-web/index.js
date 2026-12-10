@@ -414,6 +414,7 @@ function initialize(settings) {
   if (countryCode) {
     CONFIG.countryCode = countryCode;
   }
+  CONFIG.storeBaseURL = "https://www.qobuz.com/" + widgetStore();
 
   // A user-hosted qobuz-rest-api compatible server is tried before the default API.
   CONFIG.customEndpoint = normalizeCustomEndpoint(settings.customEndpoint);
@@ -1224,8 +1225,38 @@ function publicQobuzURL(path, params) {
     (query.length ? ("?" + query.join("&")) : "");
 }
 
+var QOBUZ_STORE_LOCALES = {
+  AR: "ar-es",
+  AT: "at-de",
+  AU: "au-en",
+  BE: "be-fr",
+  BR: "br-pt",
+  CA: "ca-en",
+  CH: "ch-fr",
+  CL: "cl-es",
+  CO: "co-es",
+  DE: "de-de",
+  DK: "dk-en",
+  ES: "es-es",
+  FI: "fi-en",
+  FR: "fr-fr",
+  GB: "gb-en",
+  IE: "ie-en",
+  IT: "it-it",
+  JP: "jp-ja",
+  MX: "mx-es",
+  NL: "nl-nl",
+  NO: "no-en",
+  NZ: "nz-en",
+  PL: "pl-pl",
+  PT: "pt-pt",
+  SE: "se-en",
+  US: "us-en"
+};
+
 function widgetStore() {
-  return String(CONFIG.countryCode || "US").toUpperCase() + "-en";
+  var country = String(CONFIG.countryCode || "US").trim().toUpperCase();
+  return QOBUZ_STORE_LOCALES[country] || (country.toLowerCase() + "-en");
 }
 
 function getPublicQobuzJSON(path, params) {

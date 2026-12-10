@@ -35,6 +35,9 @@ class RegistryPackagesTest(unittest.TestCase):
             with self.subTest(extension=entry["id"]), ZipFile(package) as archive:
                 manifest = json.loads(archive.read("manifest.json"))
                 self.assertEqual(manifest.get("runtime", "javascript"), "javascript")
+                icon_name = manifest.get("icon")
+                self.assertTrue(icon_name, f"{entry['id']} manifest must declare a bundled icon")
+                self.assertEqual(archive.read(icon_name)[:8], b"\x89PNG\r\n\x1a\n")
 
     def test_packaged_python_modules_have_valid_syntax(self):
         for package in sorted((ROOT / "extensions").glob("*.sflx")):

@@ -1,7 +1,8 @@
 {
   "name": "soundcloud",
   "displayName": "SoundCloud",
-  "version": "1.0.16",
+  "version": "1.0.17",
+  "icon": "icon.png",
   "description": "SoundCloud metadata and download provider. Search tracks, albums, playlists, artists. Downloads via direct SoundCloud streams.",
   "homepage": "https://github.com/zarzet/SpotiFLAC-Mobile",
   "type": [
