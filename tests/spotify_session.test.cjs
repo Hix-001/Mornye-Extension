@@ -175,3 +175,79 @@ test('invalid token responses cannot mark the session initialized', () => {
     assert.notEqual(state()?.initialized, true);
   }
 });
+
+test('browse categories use the updated browseStart payload and preserve card fields', () => {
+  const { registered, calls } = runtime({
+    post: url => url.includes('clienttoken')
+      ? json({ response_type: 'RESPONSE_GRANTED_TOKEN_RESPONSE', granted_token: { token: 'test-client-token' } })
+      : json({
+        data: {
+          browseStart: {
+            sections: {
+              items: [{
+                data: { title: { transformedLabel: 'Browse all' } },
+                sectionItems: {
+                  items: [
+                    {
+                      uri: 'spotify:page:music',
+                      content: {
+                        data: {
+                          data: {
+                            cardRepresentation: {
+                              title: { transformedLabel: 'Music' },
+                              artwork: { sources: [{ url: 'https://i.scdn.co/image/music' }] },
+                              backgroundColor: { hex: '#dc148c' },
+                            },
+                          },
+                        },
+                      },
+                    },
+                    {
+                      uri: 'spotify:xlink:events',
+                      content: {
+                        data: {
+                          featureUri: 'spotify:concerts',
+                          title: { transformedLabel: 'Live Events' },
+                          artwork: { sources: [{ url: 'https://concerts.spotifycdn.com/live.jpg' }] },
+                          backgroundColor: { hex: '#8400e7' },
+                        },
+                      },
+                    },
+                  ],
+                },
+              }],
+            },
+          },
+        },
+      }),
+  });
+
+  const result = registered.getBrowseCategories();
+  assert.equal(result.success, true);
+  assert.equal(result.categories.length, 2);
+  assert.deepEqual({ ...result.categories[0] }, {
+    id: 'music',
+    uri: 'spotify:page:music',
+    name: 'Music',
+    image_url: 'https://i.scdn.co/image/music',
+    background_color: '#dc148c',
+    section: 'Browse all',
+  });
+  assert.equal(result.categories[1].name, 'Live Events');
+  assert.equal(calls.post[1].body.operationName, 'browseAll');
+  assert.equal(calls.post[1].body.variables.browseEndUserIntegration, 'INTEGRATION_WEB_PLAYER');
+  assert.equal(calls.post[1].body.extensions.persistedQuery.sha256Hash,
+    'dbd8b55e09a58afc52eab438bc228ba28fd72ac2f2148c6c26354980e4579001');
+});
+
+test('spotify-web manifest declares its bundled PNG icon matching icons/spotify-web.png', () => {
+  const fsMod = require('node:fs');
+  const pathMod = require('node:path');
+  const srcRoot = pathMod.join(__dirname, '../sources/spotify-web');
+  const manifest = JSON.parse(fsMod.readFileSync(pathMod.join(srcRoot, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.icon, 'icon.png');
+  const bundled = fsMod.readFileSync(pathMod.join(srcRoot, manifest.icon));
+  assert.equal(bundled.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  const published = fsMod.readFileSync(pathMod.join(__dirname, '../icons/spotify-web.png'));
+  assert.deepEqual(bundled, published);
+});

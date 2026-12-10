@@ -3295,12 +3295,16 @@ function browseAll() {
 
   const payload = {
     operationName: "browseAll",
-    variables: {},
+    variables: {
+      pagePagination: { offset: 0, limit: 10 },
+      sectionPagination: { offset: 0, limit: 99 },
+      browseEndUserIntegration: "INTEGRATION_WEB_PLAYER",
+    },
     extensions: {
       persistedQuery: {
         version: 1,
         sha256Hash:
-          "864fdecccb9bb893141df3776d0207886c7fa781d9e586b9d4eb3afa387eea42",
+          "dbd8b55e09a58afc52eab438bc228ba28fd72ac2f2148c6c26354980e4579001",
       },
     },
   };
@@ -3315,36 +3319,43 @@ function browseAll() {
 }
 
 function formatBrowseData(data) {
-  const browseData = getNestedValue(data, "data.browseV2.data") || {};
+  const browseData =
+    getNestedValue(data, "data.browseStart") ||
+    getNestedValue(data, "data.browseV2.data") ||
+    {};
   const sections = getNestedValue(browseData, "sections.items") || [];
 
   const categories = [];
 
   for (const section of sections) {
     const sectionData = section.data || {};
-    const sectionTitle = getNestedValue(sectionData, "title.text") || "";
+    const sectionTitle =
+      getNestedValue(sectionData, "title.transformedLabel") ||
+      getNestedValue(sectionData, "title.text") ||
+      "";
 
     const sectionItems = getNestedValue(section, "sectionItems.items") || [];
 
     for (const item of sectionItems) {
       const contentData = getNestedValue(item, "content.data") || {};
-      const uri = contentData.uri || "";
+      const uri = item.uri || contentData.uri || contentData.featureUri || "";
+      const card = getNestedValue(contentData, "data.cardRepresentation") || {};
       const name =
-        getNestedValue(contentData, "data.cardRepresentation.title.text") ||
+        getNestedValue(card, "title.transformedLabel") ||
+        getNestedValue(card, "title.text") ||
+        getNestedValue(contentData, "title.transformedLabel") ||
+        getNestedValue(contentData, "title.text") ||
         contentData.name ||
         "";
       const imageUrl =
-        getNestedValue(
-          contentData,
-          "data.cardRepresentation.artwork.sources.0.url",
-        ) ||
+        getNestedValue(card, "artwork.sources.0.url") ||
+        getNestedValue(contentData, "artwork.sources.0.url") ||
         getNestedValue(contentData, "image.sources.0.url") ||
         "";
       const backgroundColor =
-        getNestedValue(
-          contentData,
-          "data.cardRepresentation.backgroundColor.hex",
-        ) || "";
+        getNestedValue(card, "backgroundColor.hex") ||
+        getNestedValue(contentData, "backgroundColor.hex") ||
+        "";
 
       if (!name) continue;
 
