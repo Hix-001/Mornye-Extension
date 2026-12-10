@@ -257,8 +257,20 @@ test('song links of every YouTube host and shape are read', () => {
     assert.equal(c.extractVideoId(url), 'abc123DEF_-', url);
   }
   assert.equal(c.extractVideoId('https://www.youtube.com/feed/library'), null);
-  const patterns = JSON.parse(fs.readFileSync(
-    path.join(__dirname, '../sources/ytmusic-spotiflac/manifest.json'), 'utf8')).urlHandler.patterns;
+  const manifest = JSON.parse(fs.readFileSync(
+    path.join(__dirname, '../sources/ytmusic-spotiflac/manifest.json'), 'utf8'));
+  assert.equal(manifest.version, '2.4.10');
+  assert.equal(manifest.qualityOptions[0].kind, 'lossy');
+  assert.deepEqual(manifest.serviceHealth, [{
+    id: 'ytmusic',
+    label: 'YouTube Music',
+    url: 'https://music.youtube.com/',
+    method: 'HEAD',
+    timeoutMs: 5000,
+    cacheTtlSeconds: 60,
+    required: true,
+  }]);
+  const patterns = manifest.urlHandler.patterns;
   // No path limit: a playlist or a link without "www" has to reach the extension.
   for (const host of ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']) {
     assert.ok(patterns.includes(host), host);

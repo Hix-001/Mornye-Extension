@@ -55,9 +55,18 @@ function runtime(respond = () => ({ songs: [song()] })) {
   return { c, extension, calls, store };
 }
 
-test('manifest declares lossy quality kinds, home feed, and its bundled icon', () => {
-  assert.equal(manifest.version, '1.0.10');
+test('manifest declares lossy quality kinds, home feed, health check, and its bundled icon', () => {
+  assert.equal(manifest.version, '1.0.11');
   assert.equal(manifest.capabilities.homeFeed, true);
+  assert.deepEqual(manifest.serviceHealth, [{
+    id: 'jiosaavn',
+    label: 'JioSaavn',
+    url: 'https://www.jiosaavn.com/',
+    method: 'HEAD',
+    timeoutMs: 5000,
+    cacheTtlSeconds: 60,
+    required: true,
+  }]);
   assert.equal(manifest.skipMetadataEnrichment, undefined);
   assert.ok(manifest.requiredRuntimeFeatures.includes('preparedContext@1'));
   assert.ok(manifest.qualityOptions.every(q => q.kind === 'lossy'));

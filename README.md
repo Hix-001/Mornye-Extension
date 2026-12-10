@@ -38,6 +38,35 @@ Pass provider directory names to rebuild a subset, for example
 Commit source, tests, packages, and registry changes together. Other providers
 remain package-only until their source is added to this layout.
 
+### Bundled Extensions & Icons
+
+All 14 JavaScript providers bundle a matching 512×512 PNG `icon.png` inside their `.sflx` package and publish the corresponding icon in [`icons/`](icons/) referenced by `icon_url` in [`registry.json`](registry.json) and [`registry-unified.json`](registry-unified.json):
+
+| ID | Display Name | Version | Types | Health Check | Home Feed |
+| --- | --- | --- | --- | --- | --- |
+| `spotify-web` | Spotify Web | `1.10.7` | `metadata_provider` | — | Yes |
+| `amazon` | Amazon Music | `2.3.22` | `metadata_provider`, `download_provider` | Yes | Yes |
+| `apple-music` | Apple Music | `1.5.9` | `metadata_provider`, `lyrics_provider`, `download_provider` | Yes | Yes |
+| `soundcloud` | SoundCloud | `1.0.18` | `metadata_provider`, `download_provider` | Yes (`HEAD`) | Yes |
+| `ytmusic-spotiflac` | YouTube Music | `2.4.10` | `metadata_provider`, `download_provider` | Yes (`HEAD`) | Yes |
+| `deezer` | Deezer | `1.3.13` | `metadata_provider`, `download_provider` | Yes | — |
+| `qobuz-web` | Qobuz | `1.2.29` | `metadata_provider`, `download_provider` | Yes | — |
+| `tidal-web` | Tidal | `1.2.19` | `metadata_provider`, `download_provider` | Yes | — |
+| `bugs-music` | Bugs Music | `2.0.7` | `metadata_provider` | — | Yes |
+| `melon-music` | Melon Music | `2.0.7` | `metadata_provider` | — | Yes |
+| `genie-music` | Genie Music | `2.0.7` | `metadata_provider` | — | Yes |
+| `jiosaavn` | JioSaavn | `1.0.11` | `metadata_provider`, `download_provider` | Yes (`HEAD`) | Yes |
+| `beatport` | Beatport | `1.0.3` | `metadata_provider`, `download_provider` | Yes | — |
+| `jellyfin` | Jellyfin | `1.1.1` | `metadata_provider`, `download_provider`, `lyrics_provider` | — | Yes |
+
+After updating any provider or icon, verify the Python tests, reproducible packages, icons, and live registry URLs:
+
+```sh
+python3 -m unittest discover -s tests -p "test_*.py"
+python3 scripts/verify_extensions.py
+python3 scripts/check_live_urls.py
+```
+
 `utilities.sflx` is for the Python version of Mornye (Mornye-Python) only. It
 uses the Python runtime and provides the Spotify/Tidal metadata, browser solver,
 and signed-session modules that Mornye-Python loads at startup. It stays in

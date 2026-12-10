@@ -92,10 +92,10 @@
       "id": "ytmusic-spotiflac",
       "name": "ytmusic-spotiflac",
       "display_name": "YouTube Music",
-      "version": "2.4.9",
+      "version": "2.4.10",
       "description": "YouTube Music metadata and download provider with native album, artist, explicit, release, and song-credit metadata plus validated catalog enrichment.",
       "download_url": "https://raw.githubusercontent.com/Hix-001/Mornye-Extension/main/extensions/ytmusic-spotiflac.sflx",
-      "sha256": "159a0409e111e7a415f11338d242e8c3390522f09117e0cc3a11448e3162514b",
+      "sha256": "a80045bbd594044a4e3fe8d1e67014b8daabb57d40ae205841d2d8817629ddbe",
       "icon_url": "https://raw.githubusercontent.com/Hix-001/Mornye-Extension/main/icons/ytmusic-spotiflac.png",
       "category": "download",
       "tags": [
@@ -248,10 +248,10 @@
       "id": "jiosaavn",
       "name": "jiosaavn",
       "display_name": "JioSaavn",
-      "version": "1.0.10",
+      "version": "1.0.11",
       "description": "Search and download JioSaavn AAC tracks, with album, playlist, artist metadata and a home feed.",
       "download_url": "https://raw.githubusercontent.com/Hix-001/Mornye-Extension/main/extensions/jiosaavn.sflx",
-      "sha256": "e35852c5ced6b0ea651eea0867c5dac46c79482c4ae4602185186621b4044887",
+      "sha256": "b28b57f157403957265aa2d9532829dca4a75c4911478738a7bb3e34a6f94418",
       "icon_url": "https://raw.githubusercontent.com/Hix-001/Mornye-Extension/main/icons/jiosaavn.png",
       "category": "download",
       "tags": [
@@ -262,7 +262,7 @@
         "download"
       ],
       "downloads": 0,
-      "updated_at": "2026-11-01T00:00:00Z",
+      "updated_at": "2026-12-10T00:00:00Z",
       "min_app_version": "4.9.5",
       "runtime": "javascript"
     },

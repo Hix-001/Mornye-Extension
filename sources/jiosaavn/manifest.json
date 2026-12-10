@@ -1,7 +1,7 @@
 {
   "name": "jiosaavn",
   "displayName": "JioSaavn",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "Search and download JioSaavn AAC tracks, browse albums, playlists, artists, and the home feed.",
   "author": "HemanthJabalpuri; Mornye compatibility fixes",
   "homepage": "https://github.com/HemanthJabalpuri/spotiflac-jiosaavn-extension",
@@ -22,6 +22,17 @@
     {"id": "AAC_12", "kind": "lossy", "label": "AAC 12 kbps", "description": "Lowest bitrate"}
   ],
   "capabilities": {"homeFeed": true, "downloadFallbackTier": "low_res", "relatedTracks": true},
+  "serviceHealth": [
+    {
+      "id": "jiosaavn",
+      "label": "JioSaavn",
+      "url": "https://www.jiosaavn.com/",
+      "method": "HEAD",
+      "timeoutMs": 5000,
+      "cacheTtlSeconds": 60,
+      "required": true
+    }
+  ],
   "searchBehavior": {
     "enabled": true,
     "placeholder": "Search JioSaavn...",
